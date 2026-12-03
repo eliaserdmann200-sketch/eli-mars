@@ -1,0 +1,126 @@
+from pathlib import Path
+
+html = r'''<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Mars Abgraben – Neustart</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#080b18;color:#fff;font-family:system-ui,Arial;touch-action:none}
+#game{position:fixed;inset:0}canvas{display:block}
+#hud{position:fixed;inset:0;pointer-events:none}
+#top{position:absolute;left:14px;top:14px;padding:10px 14px;border:1px solid #ffffff30;border-radius:16px;background:#11182bcc;font-weight:750}
+#tip{font-size:12px;color:#d4d9e8;font-weight:500;margin-top:3px}
+#mobile{display:none;position:absolute;inset:0}
+#stickBase{position:absolute;left:22px;bottom:calc(22px + env(safe-area-inset-bottom));width:140px;height:140px;border-radius:50%;background:#c9d6ff30;border:2px solid #ffffff80;pointer-events:auto;touch-action:none}
+#stick{position:absolute;left:45px;top:45px;width:46px;height:46px;border-radius:50%;background:linear-gradient(145deg,#fff,#aab8d8);box-shadow:0 4px 18px #0008;border:2px solid #fff}
+.action{position:absolute;right:24px;width:76px;height:76px;border-radius:50%;border:2px solid #ffffffa0;background:#e66a3ddd;color:white;font-size:25px;font-weight:800;pointer-events:auto;touch-action:none}
+#dig{bottom:calc(30px + env(safe-area-inset-bottom))}
+#jump{bottom:calc(120px + env(safe-area-inset-bottom));background:#637de0dd}
+#start{position:fixed;inset:0;display:grid;place-items:center;background:linear-gradient(#070b1bcc,#080b18ee);z-index:5}
+.panel{width:min(440px,90vw);padding:28px;border:1px solid #ffffff35;border-radius:24px;background:#172039ed;text-align:center;box-shadow:0 20px 70px #0009}
+h1{font-size:clamp(28px,6vw,42px);margin:0 0 8px}p{color:#d4dbec;line-height:1.5}
+#play{border:0;border-radius:14px;padding:14px 28px;background:#f07842;color:#fff;font-size:18px;font-weight:800}
+</style>
+</head>
+<body>
+<div id="game"></div>
+<div id="hud">
+ <div id="top">🔴 MARS ABGRABEN<div id="tip">WASD bewegen · Maus umsehen · E abbauen</div></div>
+ <div id="mobile">
+  <div id="stickBase"><div id="stick"></div></div>
+  <button class="action" id="dig">⛏</button><button class="action" id="jump">↑</button>
+ </div>
+</div>
+<div id="start"><div class="panel"><h1>🔴 Mars Abgraben</h1><p>Eine riesige, offene Marswelt. Starte an deiner Forschungsbasis und erkunde die rote Landschaft.</p><button id="play">LANDEN AUF DEM MARS</button></div></div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script>
+(()=>{
+'use strict';
+const $=id=>document.getElementById(id),host=$('game');
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x080d20);scene.fog=new THREE.FogExp2(0x11182b,.00065);
+const camera=new THREE.PerspectiveCamera(72,innerWidth/innerHeight,.1,1800);
+const renderer=new THREE.WebGLRenderer({antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,1.6));renderer.setSize(innerWidth,innerHeight);renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;renderer.outputEncoding=THREE.sRGBEncoding;host.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xb9c9ff,0x8b321c,1.2));
+const sun=new THREE.DirectionalLight(0xffd0a1,2);sun.position.set(-180,260,120);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);scene.add(sun);
+const material=(c,r=.9)=>new THREE.MeshStandardMaterial({color:c,roughness:r});
+const metal=material(0x34445b,.55),orange=material(0xd76a3b),cream=material(0xf1b77a),glass=new THREE.MeshStandardMaterial({color:0x5ca7c8,metalness:.2,roughness:.22});
+const CHUNK=180,RES=42,loaded=new Map(),player={x:0,z:16,y:2,vy:0,grounded:true};
+let yaw=0,pitch=-.18,playing=false,joy={x:0,y:0},joyId=null,lookId=null,lastLook={x:0,y:0};const keys={};
+const touch=matchMedia('(pointer:coarse)').matches||navigator.maxTouchPoints>0;
+function hash(x,z){const n=Math.sin(x*127.1+z*311.7)*43758.5453;return n-Math.floor(n)}
+function heightAt(x,z){
+ let h=1.35*Math.sin(x*.0035)*Math.cos(z*.0031)+.8*Math.sin((x+z)*.006);
+ for(let gx=Math.floor(x/230)-1;gx<=Math.floor(x/230)+1;gx++)for(let gz=Math.floor(z/230)-1;gz<=Math.floor(z/230)+1;gz++){
+  const cx=gx*230+(hash(gx,gz)-.5)*110,cz=gz*230+(hash(gz+8,gx+3)-.5)*110,d=Math.hypot(x-cx,z-cz),r=24+hash(gx+4,gz+9)*25;
+  h+=-2.2*Math.exp(-Math.pow(d/(r*.72),4))+1.05*Math.exp(-Math.pow((d-r)/5,2));
+ }
+ const fade=Math.max(0,1-Math.hypot(x,z)/95);return h*(1-fade);
+}
+function makeTerrain(cx,cz){
+ const id=cx+','+cz;if(loaded.has(id))return;
+ const geo=new THREE.PlaneGeometry(CHUNK,CHUNK,RES,RES);geo.rotateX(-Math.PI/2);const p=geo.attributes.position,colors=[];
+ for(let i=0;i<p.count;i++){const wx=cx*CHUNK+p.getX(i),wz=cz*CHUNK-p.getZ(i);p.setY(i,heightAt(wx,wz));const shade=.94+(hash(Math.floor(wx/5),Math.floor(wz/5))-.5)*.12;colors.push(shade,shade*.64,shade*.46)}
+ geo.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));geo.computeVertexNormals();
+ const mesh=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({vertexColors:true,roughness:1,side:THREE.DoubleSide}));mesh.position.set(cx*CHUNK,0,cz*CHUNK);mesh.receiveShadow=true;scene.add(mesh);loaded.set(id,mesh);
+}
+function box(parent,w,h,d,mat,x,y,z){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat);m.position.set(x,y,z);m.castShadow=true;m.receiveShadow=true;parent.add(m);return m}
+function buildBase(){
+ const g=new THREE.Group();scene.add(g);
+ const pad=new THREE.Mesh(new THREE.CylinderGeometry(23,25,1.3,64),metal);pad.position.y=.2;pad.receiveShadow=true;g.add(pad);
+ const ring=new THREE.Mesh(new THREE.TorusGeometry(21,.65,12,80),cream);ring.rotation.x=Math.PI/2;ring.position.y=1;g.add(ring);
+ const wall=new THREE.Mesh(new THREE.CylinderGeometry(9,9,3,32),orange);wall.position.y=1.8;g.add(wall);
+ const dome=new THREE.Mesh(new THREE.SphereGeometry(9,32,20,0,Math.PI*2,0,Math.PI/2),glass);dome.position.y=3.2;dome.scale.y=.9;g.add(dome);
+ box(g,5,3.2,5,orange,0,1.8,11);box(g,9,3.8,7,metal,-14,2.1,-2);box(g,8,3.2,7,metal,14,1.8,-5);
+ for(const x of [-14,14]){const d=new THREE.Mesh(new THREE.SphereGeometry(3.2,20,14),glass);d.position.set(x,4.2,-4);d.scale.y=.8;g.add(d)}
+ for(const side of [-1,1]){
+  const panel=box(g,10,.25,5,material(0x1d3d68,.35),side*29,2,-4);panel.rotation.y=side*.16;
+  const pole=new THREE.Mesh(new THREE.CylinderGeometry(.16,.22,10,8),metal);pole.position.set(side*21,5,side*13);g.add(pole);
+  const lamp=new THREE.Mesh(new THREE.SphereGeometry(.85,12,10),cream);lamp.position.set(side*21,10,side*13);g.add(lamp);
+  const light=new THREE.PointLight(0xff7844,1.2,30);light.position.copy(lamp.position);g.add(light);
+ }
+ const mast=new THREE.Mesh(new THREE.CylinderGeometry(.22,.3,9,8),metal);mast.position.set(0,7,-16);g.add(mast);
+ const dish=new THREE.Mesh(new THREE.SphereGeometry(4,24,12,0,Math.PI*2,0,Math.PI/2),cream);dish.position.set(0,12,-16);dish.rotation.x=-.25;g.add(dish);
+}
+buildBase();
+function updateChunks(){
+ const px=Math.floor(player.x/CHUNK),pz=Math.floor(player.z/CHUNK);
+ for(let x=px-2;x<=px+2;x++)for(let z=pz-2;z<=pz+2;z++)makeTerrain(x,z);
+ for(const [id,m] of loaded){const [x,z]=id.split(',').map(Number);if(Math.abs(x-px)>3||Math.abs(z-pz)>3){scene.remove(m);m.geometry.dispose();m.material.dispose();loaded.delete(id)}}
+}
+function toast(t){$('tip').textContent=t;setTimeout(()=>$('tip').textContent=touch?'Links bewegen · rechts umsehen · ⛏ abbauen':'WASD bewegen · Maus umsehen · E abbauen',2200)}
+function dig(){if(playing)toast('Abbau-System wird als Nächstes ergänzt.')}
+if(touch){$('mobile').style.display='block';$('tip').textContent='Links bewegen · rechts umsehen · ⛏ abbauen'}
+$('stickBase').addEventListener('pointerdown',e=>{e.preventDefault();joyId=e.pointerId;$('stickBase').setPointerCapture(e.pointerId);joyMove(e)});
+function joyMove(e){const r=$('stickBase').getBoundingClientRect(),dx=e.clientX-r.left-r.width/2,dy=e.clientY-r.top-r.height/2,max=43,len=Math.hypot(dx,dy),scale=len>max?max/len:1;joy.x=dx*scale/max;joy.y=dy*scale/max;$('stick').style.transform=`translate(${dx*scale}px,${dy*scale}px)`}
+$('stickBase').addEventListener('pointermove',e=>{if(e.pointerId===joyId)joyMove(e)});
+function joyStop(e){if(!e||e.pointerId===joyId){joyId=null;joy={x:0,y:0};$('stick').style.transform='translate(0,0)'}}
+$('stickBase').addEventListener('pointerup',joyStop);$('stickBase').addEventListener('pointercancel',joyStop);$('stickBase').addEventListener('lostpointercapture',joyStop);
+$('dig').addEventListener('pointerdown',e=>{e.preventDefault();e.stopPropagation();dig()});
+$('jump').addEventListener('pointerdown',e=>{e.preventDefault();e.stopPropagation();if(player.grounded){player.vy=11;player.grounded=false}});
+document.addEventListener('keydown',e=>{keys[e.code]=true;if(e.code==='KeyE')dig()});document.addEventListener('keyup',e=>keys[e.code]=false);
+renderer.domElement.addEventListener('click',()=>{if(playing&&!touch)renderer.domElement.requestPointerLock?.()});
+document.addEventListener('mousemove',e=>{if(document.pointerLockElement===renderer.domElement){yaw-=e.movementX*.0022;pitch=Math.max(-1.05,Math.min(.5,pitch-e.movementY*.002))}});
+document.addEventListener('pointerdown',e=>{if(!playing||!touch||e.pointerType!=='touch'||$('stickBase').contains(e.target)||$('dig').contains(e.target)||$('jump').contains(e.target)||e.clientX<innerWidth*.4)return;lookId=e.pointerId;lastLook={x:e.clientX,y:e.clientY}});
+document.addEventListener('pointermove',e=>{if(e.pointerId!==lookId)return;e.preventDefault();yaw-=(e.clientX-lastLook.x)*.004;pitch=Math.max(-1.05,Math.min(.5,pitch-(e.clientY-lastLook.y)*.004));lastLook={x:e.clientX,y:e.clientY}},{passive:false});
+function stopLook(e){if(!e||e.pointerId===lookId)lookId=null}document.addEventListener('pointerup',stopLook);document.addEventListener('pointercancel',stopLook);
+function start(){playing=true;$('start').style.display='none';player.y=heightAt(player.x,player.z)+2;updateChunks();if(!touch)renderer.domElement.requestPointerLock?.()}
+$('play').addEventListener('click',start);
+const clock=new THREE.Clock();
+function frame(){requestAnimationFrame(frame);const dt=Math.min(clock.getDelta(),.04);
+ if(playing){
+  const f0=(keys.KeyW||keys.ArrowUp?1:0)-(keys.KeyS||keys.ArrowDown?1:0)-joy.y,s0=(keys.KeyD||keys.ArrowRight?1:0)-(keys.KeyA||keys.ArrowLeft?1:0)+joy.x,len=Math.hypot(f0,s0)||1,f=f0/len,s=s0/len,speed=18;
+  player.x+=(-Math.sin(yaw)*f+Math.cos(yaw)*s)*speed*dt;player.z+=(-Math.cos(yaw)*f-Math.sin(yaw)*s)*speed*dt;
+  player.vy-=24*dt;player.y+=player.vy*dt;const floor=heightAt(player.x,player.z)+1.8;if(player.y<floor){player.y=floor;player.vy=0;player.grounded=true}
+  updateChunks();camera.position.set(player.x,player.y+1.1,player.z);camera.lookAt(camera.position.clone().add(new THREE.Vector3(-Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),-Math.cos(yaw)*Math.cos(pitch))));
+ }
+ renderer.render(scene,camera)
+}
+frame();addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+})();
+</script>
+</body></html>'''
+path = Path("/mnt/data/mars_abgraben_neustart.html")
+path.write_text(html, encoding="utf-8")
+print(f"Erstellt: {path.name} ({path.stat().st_size:,} Bytes)")
